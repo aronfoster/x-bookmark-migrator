@@ -108,6 +108,9 @@ def test_management_session(corpus, tmp_path):  # noqa: F811
     desc = call("preview", link=LINK, description="new wording", **sel)
     assert call("approve", preview_id=desc["preview_id"])["status"] == "verified"
     stale = call("curate", change="category", link=LINK, value="stale")
+    pending = call("queue", state="suggested")["items"]
+    assert pending[0]["pending"][0]["preview_id"] == stale["preview_id"]
+    assert any(r["link"] == LINK for r in call("queue")["items"])
     decide("category", value="new category")
     call("accept", preview_id=stale["preview_id"], ok=False)
     decide("visibility", value="hidden", asset_id=chosen["asset_id"])

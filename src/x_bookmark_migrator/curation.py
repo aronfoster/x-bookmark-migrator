@@ -47,7 +47,7 @@ def identity(record, item):
 
 
 def queue(adapter, records, progress, state, topic):
-    if state not in ("unreviewed", "deferred", "reviewed", "revisit", "suggested"):
+    if state not in ("next", "unreviewed", "deferred", "reviewed", "revisit", "suggested"):
         raise PilotError("Unknown review state.")
     items = adapter.enumerate_now()["active"]["items"]
     by_pid = {r["post_id"]: r for r in records}
@@ -97,7 +97,9 @@ def queue(adapter, records, progress, state, topic):
         if key in pending and status == "unreviewed":
             status = "suggested"
         counts[status] += 1
-        if status == state and (
+        if (
+            status == state or state == "next" and status in ("unreviewed", "suggested", "revisit")
+        ) and (
             not topic
             or topic.casefold()
             in " ".join(
@@ -217,7 +219,7 @@ def run(adapter, output, request):
             return {"collections": adapter.collections()}
         if action == "queue":
             return queue(
-                adapter, records, progress, request.get("state", "unreviewed"), request.get("topic")
+                adapter, records, progress, request.get("state", "next"), request.get("topic")
             )
         if action in ("curate", "context"):
             record, item = target(
