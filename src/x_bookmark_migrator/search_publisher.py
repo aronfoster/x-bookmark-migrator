@@ -240,7 +240,7 @@ def _publish_under_state_lock(
         current_generation()
         rebuild_started = monotonic()
         records = build(batches, catalog)
-        verify_publication(catalog, records, expected_records)
+        verified = verify_publication(catalog, records, expected_records)
         rebuild_seconds = round(monotonic() - rebuild_started, 3)
         units = {exact_id(r["post_id"]): drive_text(r) for r in records}
         snapshots = {
@@ -394,6 +394,7 @@ def _publish_under_state_lock(
         store.write(STATE, state)
         return {
             "verified": len(rows),
+            "search_coverage": verified["search_coverage"],
             "rebuild_verify_seconds": rebuild_seconds,
             "catalog_sha256": catalog_sha256,
             "renderer": RENDERER_VERSION,
