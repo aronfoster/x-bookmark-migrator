@@ -179,7 +179,8 @@ def test_per_attachment_hide_describe_rebuild_unhide(corpus):
     assert hidden["availability"] == "local_hash_verified"
     assert restored.path("101_101_02.mp4").exists()
     page = output.path("index.html").read_text()
-    assert "101_101_02.mp4" not in page
+    assert f'href="./{hidden["local_url"]}"' in page
+    assert f'src="{hidden["local_url"]}"' not in page
     assert "Synthetic researching GIF" not in page
     assert "101_101_01.png" in page and "102_102_01.mp4" in page
     assert "Synthetic long-form saved prose." in page
@@ -448,7 +449,9 @@ def test_annotation_and_raindrop_cli_paths(corpus, monkeypatch, capsys):
     )
     assert cli.main() == 0
     assert json.loads(capsys.readouterr().out)["annotation_updated"]
-    assert "101_101_01.png" not in output.path("index.html").read_text()
+    page = output.path("index.html").read_text()
+    assert "View photo 1</a>" in page
+    assert not any("101_101_01.png" in tag for tag in page.split("<") if tag.startswith("img "))
     output.write("raindrop.private.json", {"result": True, "items": []})
     monkeypatch.setattr(
         sys,
