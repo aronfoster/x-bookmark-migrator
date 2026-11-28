@@ -24,6 +24,8 @@ def search_fields(record, version):
     yield pid, None, "category", version["category"]
     yield pid, None, "approved_category", record.get("category_override")
     yield pid, None, "approved_description", record.get("approved_description")
+    for tag in record.get("approved_tags", []):
+        yield pid, None, "approved_tag", tag
     for folder in version["folders"]:
         for name in folder["names"]:
             yield pid, None, "folder", name

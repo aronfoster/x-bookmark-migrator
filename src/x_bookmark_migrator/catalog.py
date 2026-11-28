@@ -252,6 +252,9 @@ def apply_annotations(records, annotations):
         if record["post_id"] in links:
             rid = links[record["post_id"]]["raindrop_id"]
             record.update(raindrop_id=rid, raindrop_url=raindrop_link(rid))
+        record.pop("approved_tags", None)
+        if tags := annotations.get("approved_tags", {}).get(record["post_id"]):
+            record["approved_tags"] = tags
         record.pop("approved_description", None)
         description = descriptions_by_post.get(record["post_id"])
         if description is not None:
