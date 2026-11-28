@@ -795,8 +795,8 @@ COMMANDS = (
 )
 
 
-def add_commands(sub):
-    for command in COMMANDS:
+def add_commands(sub, commands=COMMANDS):
+    for command in commands:
         p = sub.add_parser(command, help="Offline private archive discovery; no credentials needed")
         if command == "catalog-raindrop-match":
             p.add_argument("--post", required=True)

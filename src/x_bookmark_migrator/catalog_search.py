@@ -24,8 +24,6 @@ def search_fields(record, version):
     yield pid, None, "category", version["category"]
     yield pid, None, "approved_category", record.get("category_override")
     yield pid, None, "approved_description", record.get("approved_description")
-    for tag in record.get("approved_tags", []):
-        yield pid, None, "approved_tag", tag
     for folder in version["folders"]:
         for name in folder["names"]:
             yield pid, None, "folder", name
@@ -41,6 +39,8 @@ def search_fields(record, version):
             yield child, None, "article_body", article.get("plain_text")
         else:
             yield child, None, "article_title", post["raw"].get("article_title")
+    for tag in record.get("approved_tags", []):
+        yield record["post_id"], None, "approved_tag", tag
     for asset in version["media"]:
         child = asset["post_id"]
         yield child, asset, "alt_text", (asset.get("raw") or {}).get("alt_text")
