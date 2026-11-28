@@ -85,9 +85,11 @@ def reader(playable, archive, tmp_path):  # noqa: F811
         assert result.returncode == 0, result.stderr
         return json.loads(result.stdout)
 
-    def search(*queries, category=None):
+    def search(*queries, category=None, error=None):
         args = [] if category is None else ["--category", category]
-        return run("catalog-search", *args, *(v for q in queries for v in ("--query", q)))
+        return run(
+            "catalog-search", *args, *(v for q in queries for v in ("--query", q)), error=error
+        )
 
     def open_hit(hit, error=None):
         return run(
@@ -235,8 +237,15 @@ def test_category_search_holds_the_saved_context(reader, archive, storage, tmp_p
         test_archive.includes(),
     )
     batches = [*mounted, (extra.rename(mounted[0][0].parent / extra.name), receipt)]
-    category_edit(output, "owner-category", "702", "Kinetic sculpture")
+    saved_category = "Kinetic  sculpture "
+    category_edit(output, "owner-category", "702", saved_category)
     records = build(batches, output)
+    selected = next(r for r in records if r["post_id"] == "702")
+    selected.update(
+        raindrop_id=42,
+        raindrop_url="https://app.raindrop.io/my/0/item/42",
+        approved_description="Owner recall cue",
+    )
     # An older snapshot with missing folder evidence still participates in text search.
     legacy = next(r for r in records if r["post_id"] == "713")["versions"][0]
     legacy.pop("folders")
@@ -260,13 +269,17 @@ def test_category_search_holds_the_saved_context(reader, archive, storage, tmp_p
         "712",
         "713",
     }
-    (category_hit,) = search(category="KINETIC sculpture")["matches"]
+    search(category="  ", error="Supply a nonempty category")
+    search(error="Supply a search clue or category")
+    (category_hit,) = search(category=" KINETIC\tsculpture")["matches"]
     assert category_hit["matched_field"] == "approved_category"
     scoped = search("the one with the brass crank", "crank brass", category="Kinetic sculpture")
     (hit,) = scoped["matches"]
     assert hit["source_post_id"] == category_hit["source_post_id"] == "702"
     opened = open_hit(hit)
-    assert opened["category_override"] == "Kinetic sculpture"
+    assert opened["category_override"] == saved_category
+    assert opened["approved_description"] == "Owner recall cue"
+    assert opened["raindrop_url"] == "https://app.raindrop.io/my/0/item/42"
     assert opened["folders"][0]["names"] == ["Synthetic category"]
     assert Path(opened["attachment"]["path"]).read_bytes() == test_archive.MP4
     assert search("paper heron", category="Synthetic category")["total"] == 3

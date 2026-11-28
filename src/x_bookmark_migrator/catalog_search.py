@@ -66,7 +66,8 @@ def match_clue(value, clues):
 
 def search(records, queries, *, category=None):
     """One hit per occurrence. Prefer the original clue, then adjacent terms."""
-    if category is not None and not category.strip():
+    category_words = category.casefold().split() if category is not None else None
+    if category_words == []:
         raise PilotError("Supply a nonempty category.")
     if not queries and category is None:
         raise PilotError("Supply a search clue or category.")
@@ -84,11 +85,11 @@ def search(records, queries, *, category=None):
             snapshot = [version["manifest"]["sha256"], version["payload_receipt"]["sha256"]]
             primary = next((p for p in version["posts"] if p["id"] == pid), {})
             fields = search_fields(record, version)
-            if category is not None:
+            if category_words is not None:
                 matching_categories = [
                     entry
                     for entry in category_fields(record, version)
-                    if entry[3] is not None and entry[3].casefold() == category.casefold()
+                    if isinstance(entry[3], str) and entry[3].casefold().split() == category_words
                 ]
                 if not matching_categories:
                     continue

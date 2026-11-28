@@ -593,7 +593,7 @@ def search_coverage(records):
         "with_raindrop_link": linked,
         "without_raindrop_link": len(records) - linked,
         "attachment_occurrences": availability.total(),
-        "by_availability": dict(availability),
+        "by_availability": dict(sorted(availability.items())),
         "hidden_occurrences": hidden,
         "with_visual_text": with_clue,
         "without_visual_text": availability.total() - with_clue,

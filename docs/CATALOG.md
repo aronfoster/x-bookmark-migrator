@@ -95,10 +95,10 @@ article and visual evidence rank ahead of author or category metadata. Prefer
 blocker-free snapshots and locally verified media on ties, then higher numeric
 saved-primary IDs (post order; save time is unknown). Search covers author
 handles and display names. For a known category, supply `--category NAME` alone or
-alongside the clue arguments. It filters each snapshot by exact case-insensitive
-original folder name, archived category, or bookmark-level owner override before
-ranking the results. Use ordinary clue search to identify an uncertain category name first. The response gives the
-total number of matching occurrences and up to three candidates. Match evidence
+alongside the clue arguments. It matches the whole original folder name, archived category, or
+bookmark-level owner override before ranking. Comparison ignores case and extra
+whitespace. Use ordinary clue search to identify an uncertain category name first.
+The response gives the total number of matching occurrences and up to three candidates. Match evidence
 is a typed field and quoted snippet. Equivalent hits across snapshots use one slot and open the selected
 snapshot. Shared quotes retain each saved context; different archived bytes
 under one attachment ID remain separately selectable.
@@ -322,8 +322,8 @@ access and all expected local media. Neither is current remote Drive proof.
 `search_coverage` for that receipt-rebuilt generation. Each attachment occurrence
 counts in its saved primary and snapshot, including shared, hidden and unavailable
 assets. The visual-text counts cover source alt text and byte-bound descriptions.
-Use the count without visual text to size the caption review. Compare it with
-misses from the private query set to assess usefulness. The Raindrop counts
+The count without visual text includes hidden and unavailable assets. Use observed
+misses from the private query set to prioritize captions. The Raindrop counts
 measure locally linked primaries. For unlinked primaries, check the existing
 payload-bound media-only decision before recording an exemption. Native search
 and playback require the ordinary client observations in the acceptance matrix.
