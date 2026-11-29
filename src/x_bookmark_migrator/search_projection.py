@@ -24,11 +24,11 @@ def drive_text(record):
                 + " / "
                 + version["payload_receipt"]["sha256"],
                 "Preserved payload: " + drive_link(version["payload_receipt"]),
-                "Original category: " + version["category"],
+                "Original category: " + (version.get("category") or "Not recorded"),
                 *(
                     "Original folder: " + name
-                    for folder in version["folders"]
-                    for name in folder["names"]
+                    for folder in version.get("folders") or ()
+                    for name in folder.get("names") or ()
                 ),
                 *("Blocker: " + blocker for blocker in version["blockers"]),
             ]

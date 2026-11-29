@@ -6,6 +6,7 @@ import json
 import os
 import re
 import tempfile
+from collections import Counter
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 from uuid import uuid4
@@ -588,6 +589,31 @@ def publish(output, records):
         atomic_bytes(output, name, data)
 
 
+def search_coverage(records):
+    """Count saved contexts and visual evidence in a receipt-rebuilt catalog."""
+    availability = Counter()
+    hidden = with_clue = 0
+    for record in records:
+        for version in record["versions"]:
+            for asset in version["media"]:
+                availability[asset["availability"]] += 1
+                hidden += asset["browse_visibility"] == "hidden"
+                alt = (asset.get("raw") or {}).get("alt_text")
+                if has_bound_description(asset) or (isinstance(alt, str) and alt.strip()):
+                    with_clue += 1
+    linked = sum("raindrop_id" in record for record in records)
+    return {
+        "saved_primaries": len(records),
+        "with_raindrop_link": linked,
+        "without_raindrop_link": len(records) - linked,
+        "attachment_occurrences": availability.total(),
+        "by_availability": dict(sorted(availability.items())),
+        "hidden_occurrences": hidden,
+        "with_visual_text": with_clue,
+        "without_visual_text": availability.total() - with_clue,
+    }
+
+
 def verify_publication(output, records, expected_records=None):
     """Check persisted bytes against a fresh archive/annotation build, without repair."""
     if expected_records is not None and (
@@ -604,6 +630,7 @@ def verify_publication(output, records, expected_records=None):
         "records": len(records),
         "network_calls": 0,
         "reader_access": "not_tested",
+        "search_coverage": search_coverage(records),
         "deletion_eligible": False,
     }
 
@@ -831,7 +858,10 @@ def add_commands(sub):
         elif command == "catalog-drive-text":
             p.add_argument("--post", required=True)
         elif command == "catalog-search":
-            p.add_argument("--query", action="append", required=True)
+            p.add_argument("--query", action="append", default=[])
+            p.add_argument(
+                "--category", help="Exact original folder, category or approved override"
+            )
         elif command == "catalog-lookup":
             p.add_argument("--post", required=True)
             p.add_argument("--asset-id")
@@ -885,7 +915,7 @@ def run(args):
         if args.command == "catalog-search":
             from .catalog_search import search
 
-            return search(read_catalog(output), args.query)
+            return search(read_catalog(output), args.query, category=args.category)
         if args.command == "catalog-lookup":
             if args.snapshot or args.restore_root:
                 from .catalog_search import open_selection

@@ -11,6 +11,7 @@ from .catalog import (
     drive_link,
     has_bound_description,
     lookup,
+    raindrop_link,
     restored_media_filename,
 )
 from .core import PilotError
@@ -19,14 +20,18 @@ from .publication import PublicationReader
 from .source import post_id, source_url
 
 
-def search_fields(record, version):
+def category_fields(record, version):
     pid = record["post_id"]
-    yield pid, None, "category", version["category"]
+    yield pid, None, "category", version.get("category")
     yield pid, None, "approved_category", record.get("category_override")
-    yield pid, None, "approved_description", record.get("approved_description")
-    for folder in version["folders"]:
-        for name in folder["names"]:
+    for folder in version.get("folders") or ():
+        for name in folder.get("names") or ():
             yield pid, None, "folder", name
+
+
+def search_fields(record, version):
+    yield from category_fields(record, version)
+    yield record["post_id"], None, "approved_description", record.get("approved_description")
     for post in version["posts"]:
         child = post["id"]
         yield child, None, "text", post["text"]
@@ -59,8 +64,13 @@ def match_clue(value, clues):
     return None
 
 
-def search(records, queries):
+def search(records, queries, *, category=None):
     """One hit per occurrence. Prefer the original clue, then adjacent terms."""
+    category_words = category.casefold().split() if category is not None else None
+    if category_words == []:
+        raise PilotError("Supply a nonempty category.")
+    if not queries and category is None:
+        raise PilotError("Supply a search clue or category.")
     clues = []
     for query in queries:
         words = re.findall(r"\w+", query)
@@ -74,8 +84,21 @@ def search(records, queries):
         for version in record["versions"]:
             snapshot = [version["manifest"]["sha256"], version["payload_receipt"]["sha256"]]
             primary = next((p for p in version["posts"] if p["id"] == pid), {})
-            for child, asset, field, value in search_fields(record, version):
-                match = match_clue(value, clues) if isinstance(value, str) else None
+            fields = search_fields(record, version)
+            if category_words is not None:
+                matching_categories = [
+                    entry
+                    for entry in category_fields(record, version)
+                    if isinstance(entry[3], str) and entry[3].casefold().split() == category_words
+                ]
+                if not matching_categories:
+                    continue
+                if not queries:
+                    fields = matching_categories
+            for child, asset, field, value in fields:
+                if not isinstance(value, str):
+                    continue
+                match = match_clue(value, clues) if queries else ((0, False), value[:175])
                 if match is None:
                     continue
                 lexical_rank, snippet = match
@@ -110,7 +133,7 @@ def search(records, queries):
                     "containing_post_id": child,
                     "snapshot": snapshot,
                     "matched_field": field,
-                    "matched_query": queries[rank[0]],
+                    "matched_query": queries[rank[0]] if queries else category,
                     "snippet": snippet,
                 }
                 if asset:
@@ -166,16 +189,16 @@ def open_selection(records, primary, snapshot, restore_root, asset_id):
     pid = post_id(primary)
     if not all(SHA256.fullmatch(s) for s in snapshot):
         raise PilotError("Expected manifest and payload SHA-256 digests.")
-    versions = [
-        v
+    selections = [
+        (r, v)
         for r in lookup(records, pid)
         if r["post_id"] == pid
         for v in r["versions"]
         if [v["manifest"]["sha256"], v["payload_receipt"]["sha256"]] == snapshot
     ]
-    if len(versions) != 1:
+    if len(selections) != 1:
         raise PilotError("Selected saved primary and snapshot no longer resolve uniquely.")
-    version = versions[0]
+    record, version = selections[0]
     reader, payload = restored_snapshot(restore_root, pid, version)
     result = {
         "source_post_id": pid,
@@ -188,6 +211,11 @@ def open_selection(records, primary, snapshot, restore_root, asset_id):
         "payload_url": drive_link(version["payload_receipt"]),
         "network_calls": 0,
     }
+    if "raindrop_id" in record:
+        result["raindrop_url"] = raindrop_link(record["raindrop_id"])
+    for field in ("category_override", "approved_description"):
+        if field in record:
+            result[field] = record[field]
     if asset_id is not None:
         assets = [a for a in payload["media"] if asset_key(a) == asset_id]
         projected = [a for a in version["media"] if a["asset_id"] == asset_id]

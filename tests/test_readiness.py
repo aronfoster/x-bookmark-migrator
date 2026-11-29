@@ -56,7 +56,18 @@ def test_catalog_verify_cli_checks_raw_projections_without_republication(
         pass
     before = files(output.root), files(restored.root)
     assert cli.main() == 0
-    assert json.loads(capsys.readouterr().out)["reader_access"] == "not_tested"
+    report = json.loads(capsys.readouterr().out)
+    assert report["reader_access"] == "not_tested"
+    assert report["search_coverage"] == {
+        "saved_primaries": 3,
+        "with_raindrop_link": 0,
+        "without_raindrop_link": 3,
+        "attachment_occurrences": 3,
+        "by_availability": {"local_hash_verified": 3},
+        "hidden_occurrences": 1,
+        "with_visual_text": 0,
+        "without_visual_text": 3,
+    }
     assert (files(output.root), files(restored.root)) == before
     # Legacy read_catalog upgrades source fields in memory: verification must
     # instead catch the wrong persisted sidecar/catalog bytes.

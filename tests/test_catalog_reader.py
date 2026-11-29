@@ -18,6 +18,7 @@ from test_search_design import (  # noqa: F401
     VIDEO,
     VIDEO_ID,
     archive,
+    category_edit,
     restored_batch,
 )
 
@@ -84,8 +85,11 @@ def reader(playable, archive, tmp_path):  # noqa: F811
         assert result.returncode == 0, result.stderr
         return json.loads(result.stdout)
 
-    def search(*queries):
-        return run("catalog-search", *(v for q in queries for v in ("--query", q)))
+    def search(*queries, category=None, error=None):
+        args = [] if category is None else ["--category", category]
+        return run(
+            "catalog-search", *args, *(v for q in queries for v in ("--query", q)), error=error
+        )
 
     def open_hit(hit, error=None):
         return run(
@@ -216,3 +220,70 @@ def test_repaired_hit_field_priority_and_numeric_ties(reader, archive, storage, 
     (photo_hit,) = search("harbor lighthouse")["matches"]
     selected = open_hit(photo_hit)
     assert selected["blockers"] == [] and Path(selected["attachment"]["path"]).read_bytes() == PNG
+
+
+def test_category_search_holds_the_saved_context(reader, archive, storage, tmp_path):  # noqa: F811
+    search, open_hit, mounted = reader
+    output, _ = archive
+    # Three newer text hits bury the categorized video in an unrestricted shortlist.
+    extra, receipt = restored_batch(
+        tmp_path,
+        storage[1],
+        "distractors",
+        [
+            test_archive.post(pid, text="Kinetic sculpture with a brass crank")
+            for pid in ("711", "712", "713")
+        ],
+        test_archive.includes(),
+    )
+    batches = [*mounted, (extra.rename(mounted[0][0].parent / extra.name), receipt)]
+    saved_category = "Kinetic  sculpture "
+    category_edit(output, "owner-category", "702", saved_category)
+    records = build(batches, output)
+    selected = next(r for r in records if r["post_id"] == "702")
+    selected.update(
+        raindrop_id=42,
+        raindrop_url="https://app.raindrop.io/my/0/item/42",
+        approved_description="Owner recall cue",
+    )
+    # An older snapshot with missing folder evidence still participates in text search.
+    legacy = next(r for r in records if r["post_id"] == "713")["versions"][0]
+    legacy.pop("folders")
+    publish(output, records)
+    legacy_unit = subprocess.run(
+        [
+            Path(sys.executable).with_name("x-migrator"),
+            "catalog-drive-text",
+            "--catalog-dir",
+            output.root,
+            "--post",
+            "713",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "Original folder:" not in json.loads(legacy_unit.stdout)["body"]
+    assert {h["source_post_id"] for h in search("Kinetic sculpture", "brass crank")["matches"]} == {
+        "711",
+        "712",
+        "713",
+    }
+    search(category="  ", error="Supply a nonempty category")
+    search(error="Supply a search clue or category")
+    (category_hit,) = search(category=" KINETIC\tsculpture")["matches"]
+    assert category_hit["matched_field"] == "approved_category"
+    scoped = search("the one with the brass crank", "crank brass", category="Kinetic sculpture")
+    (hit,) = scoped["matches"]
+    assert hit["source_post_id"] == category_hit["source_post_id"] == "702"
+    opened = open_hit(hit)
+    assert opened["category_override"] == saved_category
+    assert opened["approved_description"] == "Owner recall cue"
+    assert opened["raindrop_url"] == "https://app.raindrop.io/my/0/item/42"
+    assert opened["folders"][0]["names"] == ["Synthetic category"]
+    assert Path(opened["attachment"]["path"]).read_bytes() == test_archive.MP4
+    assert search("paper heron", category="Synthetic category")["total"] == 3
+    assert search("brass crank", category="Missing collection")["total"] == 0
+    category_edit(output, "owner-cleared", "702", None)
+    publish(output, build(batches, output))
+    assert search(category="Kinetic sculpture")["total"] == 0

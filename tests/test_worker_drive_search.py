@@ -6,13 +6,20 @@ import time
 
 import httpx
 from test_archive import includes, media_http, photo, post
+from test_search_design import category_edit
 from test_search_publisher import SearchTransport
 from test_unbookmark import migration as migration
 from test_unbookmark import storage as storage
 from test_worker import make_worker, scheduled_cli
 
 from x_bookmark_migrator import cli, search_publisher
-from x_bookmark_migrator.catalog import BATCH_INPUTS, read_catalog
+from x_bookmark_migrator.catalog import (
+    BATCH_INPUTS,
+    apply_annotations,
+    publish,
+    read_annotations,
+    read_catalog,
+)
 from x_bookmark_migrator.drive import digest
 from x_bookmark_migrator.inventory import Inventory
 from x_bookmark_migrator.search_publisher import STATE
@@ -76,7 +83,18 @@ def test_timer_publishes_new_save_and_reconciles_approved_edit(
 
     assert tick() == 0, capsys.readouterr()
     assert len(fake.writes) == 3 and not x_calls
+    # An older bookmark already has an approved category before the later save arrives.
+    category_edit(worker.catalog, "older-category", "101", "Harbor instruments")
+    with worker.catalog.locked():
+        publish(
+            worker.catalog,
+            apply_annotations(read_catalog(worker.catalog), read_annotations(worker.catalog)),
+        )
+    assert tick() == 0, capsys.readouterr()
     old_rows = store.read(STATE)["rows"]
+    assert fake.writes[-1] == ("PATCH", old_rows["101"]["file_id"])
+    assert b"Approved category: Harbor instruments" in server.bytes[old_rows["101"]["file_id"]]
+    prior_writes = len(fake.writes)
     originals = dict(server.bytes)
     now[0] += 3601
     fake.acks_lost.add("PUT")
@@ -99,7 +117,7 @@ def test_timer_publishes_new_save_and_reconciles_approved_edit(
     rows = store.read(STATE)["rows"]
     assert rows == {**old_rows, "110": rows["110"]}
     fid = rows["110"]["file_id"]
-    assert fake.writes[3:] == [("PUT", fid)]
+    assert fake.writes[prior_writes:] == [("PUT", fid)]
     record = next(r for r in read_catalog(worker.catalog) if r["post_id"] == "110")
     (version,) = record["versions"]
     (asset,) = version["media"]
@@ -148,6 +166,17 @@ def test_timer_publishes_new_save_and_reconciles_approved_edit(
     assert tick() == 0, capsys.readouterr()
     verified = store.read("worker-report.private.json")["drive_search"]
     assert verified["status"] == "verified" and verified["verified"] == 4
+    assert verified["search_coverage"] == {
+        "saved_primaries": 4,
+        "with_raindrop_link": 4,
+        "without_raindrop_link": 0,
+        "attachment_occurrences": 2,
+        "by_availability": {"local_hash_verified": 2},
+        "hidden_occurrences": 0,
+        "with_visual_text": 1,
+        "without_visual_text": 1,
+    }
+    assert record["raindrop_url"] in server.bytes[fid].decode()
     assert (
         verified["drive_requests"] > 0
         and verified["elapsed_seconds"] >= verified["rebuild_verify_seconds"]
@@ -157,7 +186,7 @@ def test_timer_publishes_new_save_and_reconciles_approved_edit(
     calls = len(server.calls)
     assert tick() == 0
     assert len(server.calls) == calls and len(x_calls) == before_x
-    assert fake.writes[3:] == [("PUT", fid), ("PATCH", fid)]
+    assert fake.writes[prior_writes:] == [("PUT", fid), ("PATCH", fid)]
     assert server.objects == before_objects
     assert server.bytes == {**before_bytes, fid: server.bytes[fid]}
     assert "A vermilion escapement" in server.bytes[fid].decode()
