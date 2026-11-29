@@ -93,6 +93,14 @@ def main():
                 check_field("101", "Effective category (owner-approved override)", "Reading")
                 assert page.locator('video[src*="101_101_02"]').count() == 0
                 assert page.locator('video[src*="102_102_01"]').count() == 1
+                compact = page.locator("#post-101").get_by_role("link", name="View video 1")
+                expect(compact).to_be_visible()
+                compact.click()
+                expect(page).to_have_url((batch[0] / "101_101_02.mp4").as_uri())
+                expect(page.locator("video")).to_have_js_property("videoWidth", 160)
+                page.go_back()
+                expect(compact).to_be_visible()
+                assert page.locator('video[src*="101_101_02"]').count() == 0
                 assert not remote, "Static catalog attempted an external request"
                 browser.close()
         finally:

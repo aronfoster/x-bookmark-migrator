@@ -434,7 +434,7 @@ def render(records):
         "margin:2rem auto;padding:1rem}article{border-top:1px solid #aaa;padding:1rem 0}"
         "pre{white-space:pre-wrap}img,video{max-width:24rem;max-height:18rem}"
         "figure{display:inline-block;vertical-align:top;max-width:25rem;margin:1rem}</style>",
-        "<h1>Saved posts</h1><p>Private archive catalog. Hidden attachments are omitted. "
+        "<h1>Saved posts</h1><p>Private archive catalog. "
         "Historical receipts do not establish current Drive availability.</p>",
     ]
     categories = {}
@@ -503,8 +503,20 @@ def render(records):
                     " on X</a></p>"
                     f"<pre>{esc(post.get('text') or 'Text unavailable')}</pre></details>"
                 )
+            compact_media = []
             for a in sorted(v["media"], key=lambda a: a["browse_visibility"] != "featured"):
                 if a["browse_visibility"] == "hidden":
+                    kind = "photo" if a["logical_type"] == "photo" else "video"
+                    label = f"View {kind} {len(compact_media) + 1}"
+                    if a["availability"] == "local_hash_verified":
+                        compact_media.append(f'<a href="./{esc(a["local_url"])}">{label}</a>')
+                    elif "storage" in a:
+                        url = esc(drive_link(a["storage"]))
+                        compact_media.append(
+                            f'<a href="{url}" rel="noreferrer">{label} on Drive</a>'
+                        )
+                    else:
+                        compact_media.append(f"{kind.capitalize()} unavailable")
                     continue
                 parts.append(
                     f"<figure><figcaption>{esc(a['description'])} · "
@@ -524,6 +536,8 @@ def render(records):
                         "View original on Drive</a></p>"
                     )
                 parts.append("</figure>")
+            if compact_media:
+                parts.append("<p>" + " · ".join(compact_media) + "</p>")
         parts.append("</article>")
     return "\n".join(parts) + "\n</html>\n"
 

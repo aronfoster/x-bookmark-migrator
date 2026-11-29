@@ -128,8 +128,9 @@ it. Supported visibility: `featured`, `ordinary`, `hidden`; semantic roles:
 `important`, `illustrative`, `incidental`, `unknown`. Unannotated media is ordinary,
 unknown and unreviewed. Explicit edits are marked `explicit_annotation`, without
 pretending to know whether the caller was human or an LLM. Descriptions are editable
-and capped at 1,000 characters. Hidden media is absent from HTML but still in exact
-lookup/JSONL with its description and original link. Source post text stays visible.
+and capped at 1,000 characters. The index shows a small link for hidden media. Following it opens the local
+original when available, or its archived Drive file. Returning to the index keeps
+the preview hidden. Exact lookup still returns the saved description and original link.
 
 `annotations.private.json` is separate canonical editable metadata; back it up
 alongside private batch receipts. Rebuilds retain it, including annotations for
