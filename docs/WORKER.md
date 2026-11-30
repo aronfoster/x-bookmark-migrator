@@ -334,3 +334,79 @@ batch list. Do not overwrite the pinned checkout while a worker is running.
 All automatic tests use invented data and mock providers. Local tests do not prove
 installed versions, live billing, archive mount access, Raindrop list visibility,
 scheduled execution, or owner acceptance.
+
+## Scheduled failure and held-bookmark alerts (FOS-234)
+
+The [service drop-in](../deploy/50-bookmark-alerts.conf) sends a short message
+to an owner-only Discord text channel after a failed invocation or a new item
+hold. The message names the affected step, explains retry behavior and points
+to the protected desktop evidence. The existing timer runs the hooks under the
+migration service account. No desktop session is needed.
+
+The first successful inspection records existing holds as the enrollment baseline,
+even if an earlier guard skips the pre-start hook. When the pre-start hook runs,
+it records the current report's file identity. The stop hook uses systemd's
+invocation ID and service result, including earlier pre-start failures. It
+checks the worker queue and the same removal receipts and 429 retry rules the
+worker uses. Existing holds, successful removals, delayed retries and ordinary
+idle ticks are quiet. Multiple new items at the same step share one message.
+Look up individual items in the protected queue by state, blockers and failure
+reason. For removal reconciliation, inspect the matching intent and response.
+If the hook cannot tie a fresh report to the invocation, the alert identifies a
+service failure and leaves the exact step unconfirmed.
+
+The owner-only notification checkpoint lives in the service's separate
+`x-bookmark-migrator-alerts` state directory so a damaged migration state can
+still be reported. Keep this checkpoint across restarts and release changes.
+Delivery is recorded as pending before sending and cleared after Discord
+acknowledges it. A later tick retries outstanding delivery even if the worker
+is idle. Before retrying a hold notification, the hook checks which items still
+need attention. If Discord accepts a message but its acknowledgement is lost, the
+retry can produce a duplicate.
+
+### Desktop enrollment after approval
+
+1. Select a private Discord text channel only Aron can read, enable notifications
+   for all messages there, and create an incoming webhook scoped to that channel.
+   Place the URL alone in `/etc/openclaw-x-migrator/alert-webhook`, using the
+   same root ownership, runtime group and 0640 mode as the protected worker config.
+   Keep the URL out of command arguments, Git and the unit file. The hook uses
+   confirmed delivery and disables mentions.
+2. From the reviewed revision, package its tracked source as an independent
+   zipapp. Run these offline commands as an ordinary user in the checkout:
+
+   ```sh
+   stage=$(mktemp -d)
+   git archive HEAD src | tar -x -C "$stage"
+   python3 -m zipapp "$stage/src" -m x_bookmark_migrator.worker_alerts:main -o "$stage/x-bookmark-alerts.pyz"
+   sha256sum "$stage/x-bookmark-alerts.pyz"
+   ```
+
+3. Compare the drop-in's interpreter, state and configuration paths with the
+   effective desktop unit. The supplied values match the recorded November 28
+   scheduled runner. Use its existing Python environment with httpx. Verify the
+   service currently has no other `StateDirectory` that would inherit the mode.
+   Install the reviewed zipapp and drop-in as root-owned, read-only code:
+
+   ```sh
+   sudo install -m 0644 "$stage/x-bookmark-alerts.pyz" /usr/local/libexec/x-bookmark-alerts.pyz
+   sudo install -m 0644 deploy/50-bookmark-alerts.conf /etc/systemd/system/openclaw-x-migrator.service.d/50-bookmark-alerts.conf
+   sudo systemd-analyze verify openclaw-x-migrator.service
+   sudo systemctl daemon-reload
+   rm -rf -- "${stage:?}"
+   systemctl show openclaw-x-migrator.service -p ExecStartPre -p ExecStart -p ExecStopPost
+   ```
+
+   Existing guard and worker commands must still be present. The notification
+   commands ignore their own exit status so an unavailable channel cannot block
+   migration or mask the worker's failure. Allow the normal timer to run.
+   For live acceptance, confirm that a scheduled invocation using the effective
+   service account and its network restrictions delivers to the owner-only channel
+   and that the notification reaches Aron's phone. If delivery stays pending,
+   check webhook permissions, DNS and HTTPS from that service, and whether idle
+   timer ticks still invoke the hooks.
+   To roll back, remove only this drop-in and reload systemd. Retain the
+   checkpoint and existing timer settings.
+
+[Discord webhook delivery](https://docs.discord.com/developers/resources/webhook#execute-webhook)
+· [systemd service stop hooks](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html#ExecStopPost=)
