@@ -207,6 +207,24 @@ def removal_history(store, helper_descriptors=()):
     return result
 
 
+def removal_retry_state(store, config):
+    helpers = config.get("helper_descriptors", [])
+    history = removal_history(store, helpers)
+    helper_ids = {a["post_id"] for path in helpers for a in scan_helper(path)}
+    retry429 = set()
+    for pid, outcomes in history.items():
+        if outcomes != {"rejected"} or pid in helper_ids:
+            continue
+        base, _ = latest_attempt(store, config["owner_id"], pid)
+        response = store.read(base + ".response.private.json") if base else None
+        if response and response.get("status") == 429:
+            intent = store.read(base + ".intent.private.json")
+            plan_file = intent.get("plan_file") if isinstance(intent, dict) else None
+            if isinstance(plan_file, str) and not plan_file.startswith("backlog-plan-"):
+                retry429.add(pid)
+    return history, retry429
+
+
 def snapshot(store, helpers=(), catalog=None, *, restore_dir=None):
     """Offline counts only. Does not create missing result receipts or disclose IDs."""
     history = removal_history(store, helpers)
@@ -334,20 +352,7 @@ class Worker:
         self.counts = Counter()
 
     def refresh_history(self):
-        helpers = self.config.get("helper_descriptors", [])
-        self.history = removal_history(self.store, helpers)
-        helper_ids = {a["post_id"] for path in helpers for a in scan_helper(path)}
-        self.retry429 = set()
-        for pid, outcomes in self.history.items():
-            if outcomes != {"rejected"} or pid in helper_ids:
-                continue
-            base, _ = latest_attempt(self.store, self.config["owner_id"], pid)
-            response = self.store.read(base + ".response.private.json") if base else None
-            if response and response.get("status") == 429:
-                intent = self.store.read(base + ".intent.private.json")
-                plan_file = intent.get("plan_file") if isinstance(intent, dict) else None
-                if isinstance(plan_file, str) and not plan_file.startswith("backlog-plan-"):
-                    self.retry429.add(pid)
+        self.history, self.retry429 = removal_retry_state(self.store, self.config)
         self.held = set(self.history) - self.retry429
 
     def save(self):
