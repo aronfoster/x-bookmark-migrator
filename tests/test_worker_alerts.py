@@ -156,8 +156,53 @@ def test_prestart_failure_with_unavailable_worker_state(tmp_path, monkeypatch):
     for invocation in ("first", "second"):
         worker_alerts.tick("after", tmp_path / "missing", None, alerts, invocation, True)
     (first,) = messages
-    assert "service startup or execution" in first and "Inspection retries" in first
+    assert "exact step unconfirmed" in first and "Inspection retries" in first
     assert not (tmp_path / "missing").exists()
+
+
+def test_first_stop_baselines_existing_holds_and_reconciles_pending(tmp_path, monkeypatch):
+    worker = Store(tmp_path / "state")
+    alerts = Store(tmp_path / "alerts")
+    monkeypatch.setattr(worker_alerts, "load_config", lambda _: {"owner_id": "900"})
+    messages = []
+    monkeypatch.setattr(worker_alerts, "deliver", messages.append)
+    held = {"state": "blocked"}
+    items = {str(pid): held for pid in range(40)}
+    worker.write(JOURNAL, {"items": items})
+    worker.write(worker_alerts.REPORT, {"stop_reason": "http_503"})
+
+    def stop(invocation, failed=False):
+        worker_alerts.tick("after", worker.root, None, alerts, invocation, failed)
+
+    # An earlier systemd guard failed before the first pre-start hook ran.
+    stop("guard", failed=True)
+    (first,) = messages
+    assert "held at" not in first and "service unavailable" not in first
+    assert "try again" in first
+    stop("same-guard", failed=True)
+    assert messages == [first]
+
+    items.update({"51": held, "52": held})
+    worker.write(JOURNAL, {"items": items})
+    with monkeypatch.context() as down:
+
+        def unavailable(_):
+            raise OSError
+
+        down.setattr(worker_alerts, "deliver", unavailable)
+        with pytest.raises(OSError):
+            stop("outage")
+    with worker.locked():
+        stop("inspection-unavailable")
+    assert len(messages) == 2 and "Inspection retries" in messages[-1]
+    assert "held at" not in messages[-1]
+    del items["51"]
+    worker.write(JOURNAL, {"items": items})
+    stop("recovered")
+    assert len(messages) == 3
+    assert "1 bookmark held at inventory or archive verification" in messages[-1]
+    stop("idle")
+    assert len(messages) == 3
 
 
 def test_removal_outcomes_and_retry_waits(migration, tmp_path):

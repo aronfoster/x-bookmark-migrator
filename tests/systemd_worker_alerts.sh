@@ -37,20 +37,26 @@ sed -e "s|/opt/x-bookmark-migrator/[^ ]*/bin/python|$python|g" \
     deploy/50-bookmark-alerts.conf >> "$work/$unit"
 sudo install -m 0644 "$work/$unit" "$unitfile"
 sudo systemctl daemon-reload
-for failure in worker guard; do
+# The very first guard failure must enqueue the run alert while baselining old holds.
+(umask 077; echo '{"items":{"101":{"state":"blocked"}}}' > "$work/state/worker.private.json")
+for failure in guard worker; do
     if [[ $failure == guard ]]; then
-        touch -r "$statedir/alerts.private.json" "$work/guard-failure"
+        touch "$work/guard-failure"
+    else
+        rm "$work/guard-failure"
+        echo '{"items":{"101":{"state":"blocked"},"102":{"state":"blocked"}}}' > "$work/state/worker.private.json"
     fi
     if sudo systemctl start "$unit"; then exit 1; fi
     [[ $(systemctl show "$unit" --property=Result --value) == exit-code ]]
-    [[ $failure == worker || "$statedir/alerts.private.json" -nt "$work/guard-failure" ]]
-    "$python" - "$statedir/alerts.private.json" <<'PY'
+    "$python" - "$statedir/alerts.private.json" "$failure" <<'PY'
 import json, sys
 from pathlib import Path
 p = Path(sys.argv[1])
 state = json.loads(p.read_text())
 assert p.stat().st_mode & 0o777 == 0o600
-assert state["pending"] == {"items": {}, "runs": ["service"]}
+new = {} if sys.argv[2] == "guard" else {"102": "archive"}
+assert state["items"] == {"101": "archive", **new}
+assert state["pending"] == {"items": new, "runs": ["service"]}
 assert state["failures"] == ["service"] and "start" not in state
 PY
 done

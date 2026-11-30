@@ -343,22 +343,25 @@ hold. The message names the affected step, explains retry behavior and points
 to the protected desktop evidence. The existing timer runs the hooks under the
 migration service account. No desktop session is needed.
 
-A pre-start hook takes a baseline of existing holds on first enrollment and
-records the current report's file identity. The stop hook uses systemd's
+The first successful inspection records existing holds as the enrollment baseline,
+even if an earlier guard skips the pre-start hook. When the pre-start hook runs,
+it records the current report's file identity. The stop hook uses systemd's
 invocation ID and service result, including earlier pre-start failures. It
 checks the worker queue and the same removal receipts and 429 retry rules the
 worker uses. Existing holds, successful removals, delayed retries and ordinary
 idle ticks are quiet. Multiple new items at the same step share one message.
 Look up individual items in the protected queue by state, blockers and failure
 reason. For removal reconciliation, inspect the matching intent and response.
-A service failure before a fresh report points to the unit itself.
+If the hook cannot tie a fresh report to the invocation, the alert identifies a
+service failure and leaves the exact step unconfirmed.
 
 The owner-only notification checkpoint lives in the service's separate
 `x-bookmark-migrator-alerts` state directory so a damaged migration state can
 still be reported. Keep this checkpoint across restarts and release changes.
 Delivery is recorded as pending before sending and cleared after Discord
 acknowledges it. A later tick retries outstanding delivery even if the worker
-is idle. If Discord accepts a message but its acknowledgement is lost, the
+is idle. Before retrying a hold notification, the hook checks which items still
+need attention. If Discord accepts a message but its acknowledgement is lost, the
 retry can produce a duplicate.
 
 ### Desktop enrollment after approval
@@ -390,13 +393,18 @@ retry can produce a duplicate.
    sudo install -m 0644 deploy/50-bookmark-alerts.conf /etc/systemd/system/openclaw-x-migrator.service.d/50-bookmark-alerts.conf
    sudo systemd-analyze verify openclaw-x-migrator.service
    sudo systemctl daemon-reload
+   rm -rf -- "${stage:?}"
    systemctl show openclaw-x-migrator.service -p ExecStartPre -p ExecStart -p ExecStopPost
    ```
 
    Existing guard and worker commands must still be present. The notification
    commands ignore their own exit status so an unavailable channel cannot block
    migration or mask the worker's failure. Allow the normal timer to run.
-   For live channel acceptance, verify receipt in the owner-only channel.
+   For live acceptance, confirm that a scheduled invocation using the effective
+   service account and its network restrictions delivers to the owner-only channel
+   and that the notification reaches Aron's phone. If delivery stays pending,
+   check webhook permissions, DNS and HTTPS from that service, and whether idle
+   timer ticks still invoke the hooks.
    To roll back, remove only this drop-in and reload systemd. Retain the
    checkpoint and existing timer settings.
 

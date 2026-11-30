@@ -32,7 +32,7 @@ RUN_STEPS = {
     "delete_transport_unknown": "removal confirmation",
 }
 MESSAGE_STEPS = {
-    "archive": "archive verification",
+    "archive": "inventory or archive verification",
     "category": "original category verification",
     "raindrop": "Raindrop verification",
     "removal": "removal reconciliation",
@@ -77,7 +77,7 @@ def message(pending):
     lines = ["Scheduled bookmark worker"]
     for code in pending.get("runs", []):
         step = {
-            "service": "service startup or execution",
+            "service": "scheduled service (exact step unconfirmed)",
             "search": "Drive search publication",
             "migration": "migration",
         }.get(code, RUN_STEPS.get(code, "migration"))
@@ -89,7 +89,7 @@ def message(pending):
         lines.append(f"{count} {noun} held at {MESSAGE_STEPS[step]}. No automatic item retry.")
     lines.append(
         "On the desktop, inspect the protected worker report, queue and removal receipts. "
-        "For startup failures, inspect openclaw-x-migrator.service."
+        "For service diagnostics, inspect openclaw-x-migrator.service."
     )
     return "\n".join(lines)
 
@@ -122,9 +122,12 @@ def observe(state, config, data, phase, invocation):
         start = data.get("start")
         fresh = start and start[0] == invocation and stamp and stamp != start[1]
         report = store.read(REPORT) if fresh else {}
-    previous = data.get("items", {})
-    pending = data["pending"].setdefault("items", {})
-    pending.update({pid: step for pid, step in held.items() if previous.get(pid) != step})
+    # A failed guard can make the stop hook our first observation of existing holds.
+    previous = data.get("items", held)
+    undelivered = data["pending"].get("items", {})
+    data["pending"]["items"] = {
+        pid: step for pid, step in held.items() if pid in undelivered or previous.get(pid) != step
+    }
     data["items"] = held
     data.pop("inspection", None)
     return report
@@ -159,9 +162,13 @@ def tick(phase, state, config, alerts, invocation, failed):
         data["failures"] = sorted(active)
         data.pop("start", None)
         alerts.write(CHECKPOINT, data)
-        if any(pending.values()):
-            deliver(message(pending))
-            data["pending"] = {}
+        # Only request item intervention after confirming the item is still held.
+        ready = dict(pending)
+        if data.get("inspection"):
+            ready.pop("items", None)
+        if any(ready.values()):
+            deliver(message(ready))
+            data["pending"] = {key: value for key, value in pending.items() if key not in ready}
             alerts.write(CHECKPOINT, data)
 
 
