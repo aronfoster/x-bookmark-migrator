@@ -6,8 +6,6 @@ import re
 import secrets
 from urllib.parse import urlsplit
 
-import httpx
-
 from .core import PilotError, exact_id, post_fields, validate_page
 from .drive import digest, encode, read_bounded
 from .source import source_url as post_source_url
@@ -473,6 +471,8 @@ def partial_source_response(record, posts, evidence):
 
 
 def archive_batch(inventory, drive, media_http, *, post_ids=None, limit=5):
+    import httpx
+
     if type(limit) is not int or not 1 <= limit <= 20:
         raise PilotError("Archive batch limit must be 1–20 posts.")
     ids = post_ids or list(inventory.state["posts"])[:limit]

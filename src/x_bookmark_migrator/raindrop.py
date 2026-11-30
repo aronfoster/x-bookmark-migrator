@@ -351,6 +351,24 @@ class RaindropAdapter:
     def put_excerpt(self, rid, description):
         self._call("update-excerpt-json", rid, payload={"excerpt": description})
 
+    def collections(self):
+        choices = [{"id": -1, "title": "Unsorted"}]
+        for command in ("collections", "all-child-collections"):
+            for item in self._call(command)["items"]:
+                if (
+                    type(item.get("_id")) is int
+                    and item["_id"] > 0
+                    and isinstance(item.get("title"), str)
+                ):
+                    choices.append({"id": item["_id"], "title": item["title"]})
+        return choices
+
+    def move_to_collection(self, rid, collection):
+        self._call("move", rid, collection)
+
+    def put_tags(self, rid, tags):
+        self._call("update-tags-json", rid, payload={"tags": tags})
+
     def _get_evidence(self, pid, raindrop_id):
         body = self._call("get", raindrop_id)
         self.store.write(

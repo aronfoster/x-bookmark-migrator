@@ -44,6 +44,8 @@ def search_fields(record, version):
             yield child, None, "article_body", article.get("plain_text")
         else:
             yield child, None, "article_title", post["raw"].get("article_title")
+    for tag in record.get("approved_tags", []):
+        yield record["post_id"], None, "approved_tag", tag
     for asset in version["media"]:
         child = asset["post_id"]
         yield child, asset, "alt_text", (asset.get("raw") or {}).get("alt_text")

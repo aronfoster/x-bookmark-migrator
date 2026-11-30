@@ -10,6 +10,7 @@ RENDERER_VERSION = 3
 def drive_text(record):
     pid = record["post_id"]
     lines = ["Saved post: " + source_url(pid)]
+    lines.extend("Approved tag: " + tag for tag in record.get("approved_tags", []))
     if "approved_description" in record:
         lines.append("Approved description: " + record["approved_description"])
     if "category_override" in record:
