@@ -244,10 +244,12 @@ def test_empty_text_complete_media_is_affirmative_but_missing_media_is_not(corpu
 class Adapter:
     def __init__(self, error=None):
         self.calls = []
+        self.contexts = []
         self.error = error
 
-    def ensure_raindrop(self, pid, url, archive_ref, *, post_text=None):
+    def ensure_raindrop(self, pid, url, archive_ref, *, post_text=None, post_context=None):
         self.calls.append((pid, url, archive_ref, post_text))
+        self.contexts.append(post_context)
         if self.error:
             raise PilotError("Synthetic provider error", code=self.error)
         return {"source_post_id": pid, "source_post_url": url, "raindrop_id": 7}
@@ -497,6 +499,7 @@ def test_real_adapter_backfill_create_crash_recover_and_rerun(corpus, tmp_path):
     assert receipt["archive_ref"] == report["rows"][0]["repair_archive_ref"]
     assert server.posts[0][1]["note"] == report["rows"][0]["repair_post_text"][:250]
     assert len(server.posts[0][1]["note"]) == 250
+    assert server.posts[0][1]["title"] == "Synthetic long-form saved prose."
 
 
 def test_real_adapter_adopts_three_pilot_aliases_preserving_metadata(corpus, tmp_path):
@@ -656,6 +659,54 @@ def test_note_uses_primary_text_not_category(corpus, tmp_path, override):
     assert result["summary"]["verified"] == 1
     assert server.posts[0][1]["note"] == expected
     assert row["category_override"] == override
+    # Titles come from the selected version's primary text, never the category.
+    assert server.posts[0][1]["title"] == "Synthetic long-form saved prose."
+
+
+def test_backfill_passes_selected_version_primary_only_title_context(corpus, tmp_path):
+    _, report = audit(corpus, tmp_path)
+    rows = {r["source_post_id"]: r for r in report["rows"]}
+    adapter = Adapter()
+    backfill(report, adapter, ["101", "102"], confirmed=True)
+    for pid, context in zip(("101", "102"), adapter.contexts, strict=True):
+        row = rows[pid]
+        assert context == row["repair_post_context"]
+        assert context["post_id"] == pid
+        assert [p["id"] for p in context["posts"]] == [pid]
+        assert context["posts"][0]["text"] == row["repair_post_text"]
+        assert context["media"] and all(a["post_id"] == pid for a in context["media"])
+        assert all(set(a) <= {"post_id", "logical_type", "raw"} for a in context["media"])
+    # Pre-FOS-216 reports without context still pass text only.
+    for row in report["rows"]:
+        row.pop("repair_post_context", None)
+    adapter = Adapter()
+    backfill(report, adapter, ["101"], confirmed=True)
+    assert adapter.contexts == [None]
+
+
+def test_quoted_post_context_never_titles_the_primary(corpus, tmp_path):
+    from test_raindrop import SkillServer, adapter_for
+
+    records, _ = audit(corpus, tmp_path)
+    report = reconcile(
+        records, [{"post_id": "103", "outcome": "confirmed_removed"}], coverage={"complete": True}
+    )
+    (row,) = [r for r in report["rows"] if r["source_post_id"] == "103"]
+    assert [p["id"] for p in row["repair_post_context"]["posts"]] == ["103"]
+    server = SkillServer()
+    backfill(report, adapter_for(tmp_path, server), ["103"], confirmed=True)
+    assert server.posts[0][1]["title"] == "invented caption"
+    assert "Synthetic quoted text" not in json.dumps(server.posts)
+
+
+def test_emoji_reaction_title_and_note_come_from_exact_primary(corpus, tmp_path):
+    from test_raindrop import SkillServer, adapter_for
+
+    _, report = audit(corpus, tmp_path)
+    server = SkillServer()
+    backfill(report, adapter_for(tmp_path, server), ["102"], confirmed=True)
+    (post,) = server.posts
+    assert post[1]["note"] == "🔥 #reaction" and post[1]["title"] == "🔥 #reaction"
 
 
 def test_helper_duplicate_file_across_descriptors_is_rejected(tmp_path):

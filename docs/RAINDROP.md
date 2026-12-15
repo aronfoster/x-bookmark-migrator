@@ -49,8 +49,10 @@ change coordinated with FOS-216, not a second parser in this adapter.
 `archive_ref` is either a concise archive URL or a dict containing exactly
 `manifest` and `payload` receipt objects. The structured form is retained privately.
 New pointers use `to-read` and the saved primary post's first 250 Unicode characters
-as the note. Bounded imports can supply the descriptive title and destination
-collection; callers that omit them still use the generic title and Unsorted.
+as the note. Bounded imports can supply an explicit (manual) title and destination
+collection; callers that omit the title get a descriptive title derived offline
+from the saved primary (see "Descriptive titles" below), never the old generic
+`Archived X post`. Callers that omit the collection still use Unsorted.
 Archive JSON URLs and numeric category
 notes were superseded by the owner's 19 November decision. Full text and category
 evidence stay in the archive. Existing entries receive **no PUT or metadata changes**.
@@ -249,6 +251,49 @@ adopted without editing their notes. The intended note is persisted before POST,
 and a missing/different note in an old intent blocks an automatic recovery POST.
 The single-method documentation linked below was rechecked for this change;
 the 250-character cap is owner policy, not a provider limit.
+
+### Descriptive titles (FOS-216)
+
+Applies only to future creates; adopted/existing entries and later owner edits
+are never retitled. `ensure_raindrop(..., post_context=payload)` (worker and
+`raindrop-ensure`) derives the title locally from the archived payload, with no
+link following, network call or model. The context must contain exactly one post
+with the primary ID whose text equals the note source, otherwise
+`title_context_conflict` blocks before any intent or POST. Sources, in order:
+
+1. the primary's article title (`article.title`, then `article_title`);
+2. the first meaningful line/sentence of the primary text, after HTML unescaping
+   and removing URLs, bare domains, leading `RT`/@mentions and filler such as
+   "Thread" or "Check this out"; truncated at a word to 120 characters plus `…`;
+3. a linked-page `title` from the primary's own URL entities (`note_tweet`,
+   `note_post`, then top-level);
+4. alt text of the primary's own media.
+
+Quoted/referenced posts and their media never contribute. With no topic evidence
+the title is a neutral identity, e.g. `@author · 2 photos · 2026-01-02 03:04:05 UTC`,
+and the intent records `title_needs_review: true` for later human enrichment. If
+fewer than two identity parts exist, `descriptive_title_required` blocks without
+a POST. Every title (derived or manual) must be 4–200 printable characters with
+a letter, no edge whitespace, no URL/domain, and not the legacy generic title.
+
+The chosen title and `title_needs_review` are stored in the intent before the
+POST; recovery reuses that title (a different supplied title is
+`intent_conflict`), and created-metadata readback compares against it. Intents
+written before this change carry no title: their pending readback still expects
+the title actually sent (`Archived X post`, or the explicit import title), and a
+permitted recovery POST from such an intent first records a new descriptive
+title. Historical repair (`repair.reconcile`) stores `repair_post_context`, a
+primary-only projection (the primary post plus its own media `post_id`,
+`logical_type`, `raw`) of the same selected archive version as
+`repair_post_text`; `backfill` passes it through. Audit reports written before
+this change have no context, so their titles use the primary text only.
+
+Derived titles strip every link form (schemes, `mailto:`/`javascript:`-style
+URIs, `www.`, emails, IPv4 addresses and any dotted domain-like token). Manual
+titles are rejected only for raw links (the same forms, domains followed by `/`,
+or common TLDs), so curated names such as `Node.js` are preserved. The review
+flag lives only in the private intent; it is never sent to Raindrop. No PUT is
+ever issued to retitle an item.
 
 ## Provider contract checked 2026-11-16
 

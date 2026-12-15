@@ -293,6 +293,22 @@ def audit_native_helpers(descriptor_path, native_attempts, *, seen_files=None):
     }
 
 
+def title_context(version, pid):
+    """Primary-only projection of the selected archived version for Raindrop titles.
+
+    Referenced posts and their media are excluded; nothing is fetched or inferred.
+    """
+    return {
+        "post_id": pid,
+        "posts": [copy.deepcopy(p) for p in version["posts"] if p.get("id") == pid],
+        "media": [
+            {k: copy.deepcopy(a[k]) for k in ("post_id", "logical_type", "raw") if k in a}
+            for a in version["media"]
+            if a.get("post_id") == pid
+        ],
+    }
+
+
 def content_binding(record):
     return digest(encode(sorted({v["payload_receipt"]["sha256"] for v in record["versions"]})))
 
@@ -419,6 +435,8 @@ def reconcile(records, attempts, *, decisions=None, coverage=None, inspect_raind
                     row["repair_post_text"] = primary_post_text(chosen["posts"], pid)
                 except PilotError:
                     blockers.append("primary_post_text_unavailable")
+                else:
+                    row["repair_post_context"] = title_context(chosen, pid)
         else:
             kind = "ambiguous"
             row.update(classification=kind, archives=[], original_categories=[], drive_links=[])
@@ -554,6 +572,8 @@ def backfill(report, adapter, selected_ids, *, confirmed=False, limit=3, on_resu
                 source_url(pid),
                 row["repair_archive_ref"],
                 post_text=row.get("repair_post_text"),
+                # Reports written before FOS-216 lack context: titles use text only.
+                post_context=row.get("repair_post_context"),
             )
         except PilotError as exc:
             # Only the shared adapter's structured diagnostics, never exception

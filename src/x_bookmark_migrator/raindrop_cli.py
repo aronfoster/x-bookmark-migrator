@@ -98,6 +98,7 @@ def run(args):
                 archive_ref,
                 category=args.category,
                 post_text=primary_post_text(payload["posts"], args.post_id),
+                post_context=payload,
             )
             link_raindrop(catalog, records, receipt)
         return {"verified": True, "disposition": receipt["disposition"], "x_api_calls": 0}
