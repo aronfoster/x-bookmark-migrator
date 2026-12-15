@@ -12,6 +12,7 @@ from x_bookmark_migrator.core import PilotError
 from x_bookmark_migrator.drive import digest, encode
 from x_bookmark_migrator.raindrop import (
     RaindropAdapter,
+    descriptive_title,
     inspect_inventory,
     validate_receipt,
 )
@@ -422,8 +423,15 @@ def test_new_create_uses_only_primary_text_and_preserves_adopted_note(tmp_path, 
         "https://archive.invalid",
         category="123456789",
         post_text=text,
+        post_context=context(text),
     )
     assert server.posts[0][1]["note"] == text[:250]
+    # Emoji-only text has no topic: identity title, privately flagged for review.
+    expected = (text, False) if text == "Short post" else (f"@synthetic_user · {WHEN}", True)
+    assert server.posts[0][1]["title"] == expected[0]
+    intent = adapter.store.read("raindrop-101.intent.private.json")
+    assert intent["title_needs_review"] is expected[1]
+    assert "title_needs_review" not in server.posts[0][1]
     server.active[0]["note"] = "Owner edited this"
     adapter.ensure_raindrop(
         "101", "https://x.com/i/status/101", "https://archive.invalid", post_text="Changed"
@@ -985,3 +993,521 @@ def test_unknown_post_without_saved_response_adopts_identity_preserving_note(tmp
     assert receipt["disposition"] == "adopted"
     assert server.active[0]["note"] == "Owner content"
     assert len(server.posts) == 1
+
+
+# --- FOS-216 descriptive titles (synthetic payloads only) ---
+
+URL_ONLY = "https://t.co/synthetic"
+WHEN = "2026-01-02 03:04:05 UTC"
+
+
+def context(text="Synthetic primary text", pid="101", media=(), others=(), **raw):
+    return {
+        "post_id": pid,
+        "posts": [
+            {
+                "id": pid,
+                "text": text,
+                "author": {"username": "synthetic_user"},
+                "raw": {"created_at": "2026-01-02T03:04:05.000Z", **raw},
+            },
+            *others,
+        ],
+        "media": list(media),
+    }
+
+
+def photo(alt=None, pid="101", kind="photo"):
+    return {"post_id": pid, "logical_type": kind, "raw": {"alt_text": alt} if alt else {}}
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("Synthetic primary text", "Synthetic primary text"),
+        ("RT @a: @b Great synthetic headline https://t.co/abc", "Great synthetic headline"),
+        ("Read example.com for synthetic widgets", "Read for synthetic widgets"),
+        ("Thread 🧵\nSynthetic widgets explained", "Synthetic widgets explained"),
+        ("Check this out!\n\nSynthetic lead here", "Synthetic lead here"),
+        ("First synthetic sentence. Second sentence.", "First synthetic sentence."),
+        ("Ampersands &amp; synthetic​widgets", "Ampersands & synthetic widgets"),
+    ],
+)
+def test_title_headline_from_primary_text(text, expected):
+    assert descriptive_title("101", text, context(text)) == (expected, False)
+    assert descriptive_title("101", text) == (expected, False)
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("Visit HTTP://EXAMPLE.INVALID/a now please", "Visit now please"),
+        ("mailto:someone@example.invalid Synthetic contact", "Synthetic contact"),
+        ("Mail someone@example.org about synthetic", "Mail about synthetic"),
+        ("Ping 192.0.2.1:8080/x synthetic host", "Ping synthetic host"),
+        ("See t.co/abc and WWW.Example.Invalid synthetic", "See and synthetic"),
+        ("javascript:void(0) synthetic payload", "synthetic payload"),
+        ("Big data: an intro", "Big data: an intro"),
+        ("@a\n@b\nhttps://t.co/x\nSynthetic third line", "Synthetic third line"),
+        ("新機能の紹介https://t.co/synthetic", "新機能の紹介"),
+        ("note_https://t.co/synthetic", "note_"),
+        ("新機能の紹介https://localhost/x", "新機能の紹介"),
+        ("note_ftp://localhost/x synthetic", "note_ synthetic"),
+        ("新機能の紹介mailto:user@localhost", "新機能の紹介"),
+        ("note_javascript:void(0) synthetic", "note_ synthetic"),
+        ("Metadata:v2 and Profile:notes overview", "Metadata:v2 and Profile:notes overview"),
+        ("HTTPS: modern TLS and HTTP/2 notes", "HTTPS: modern TLS and HTTP/2 notes"),
+    ],
+)
+def test_title_strips_every_link_form(text, expected):
+    assert descriptive_title("101", text) == (expected, False)
+
+
+@pytest.mark.parametrize("value", [None, 7, ["Synthetic"], {"text": "Synthetic"}, "", "   "])
+def test_title_rejects_non_text_input_without_crashing(value):
+    with pytest.raises(PilotError, match="descriptive_title_required"):
+        descriptive_title("101", value)
+
+
+def test_title_truncates_at_word_boundary():
+    title, review = descriptive_title("101", "synthetic " * 40)
+    assert not review and len(title) <= 120 and title.endswith("…")
+    assert title[:-1] == title[:-1].rstrip() and title.startswith("synthetic synthetic")
+
+
+@pytest.mark.parametrize(
+    "ctx,expected",
+    [
+        (
+            context(URL_ONLY, article={"title": "Synthetic article title"}),
+            "Synthetic article title",
+        ),
+        (context("Text loses to article", article_title="Synthetic article"), "Synthetic article"),
+        (
+            context(URL_ONLY, entities={"urls": [{"title": "Synthetic linked page"}]}),
+            "Synthetic linked page",
+        ),
+        (
+            context(URL_ONLY, note_tweet={"entities": {"urls": [{"title": "Long-form link"}]}}),
+            "Long-form link",
+        ),
+        (context(URL_ONLY, media=[photo(), photo("Synthetic chart of widgets")]), None),
+    ],
+)
+def test_title_source_priority(ctx, expected):
+    title, review = descriptive_title("101", ctx["posts"][0]["text"], ctx)
+    assert title == (expected or "Synthetic chart of widgets") and review is False
+
+
+def test_title_ignores_referenced_posts_and_their_media():
+    quoted = {"id": "202", "text": "Quoted descriptive text", "raw": {}}
+    ctx = context(
+        URL_ONLY,
+        media=[photo(), photo(), photo("Quoted alt text", pid="202"), photo(kind="video")],
+        others=[quoted],
+    )
+    assert descriptive_title("101", URL_ONLY, ctx) == (
+        f"@synthetic_user · 2 photos · 1 video · {WHEN}",
+        True,
+    )
+    ctx = context(URL_ONLY, media=[photo(kind="animated_gif")])
+    ctx["posts"][0]["author"] = {"username": "not a handle!"}
+    assert descriptive_title("101", URL_ONLY, ctx) == (f"1 GIF · {WHEN}", True)
+
+
+@pytest.mark.parametrize(
+    "text,ctx",
+    [
+        (URL_ONLY, None),
+        ("@a @b", None),
+        (URL_ONLY, {"post_id": "101", "posts": [{"id": "101", "text": URL_ONLY}], "media": []}),
+    ],
+)
+def test_title_without_evidence_blocks(text, ctx):
+    with pytest.raises(PilotError, match="descriptive_title_required"):
+        descriptive_title("101", text, ctx)
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda c: c["posts"][0].update(text="Different text"),
+        lambda c: c["posts"].append(copy.deepcopy(c["posts"][0])),
+        lambda c: c.update(post_id="999"),
+        lambda c: c.update(source_post_id="999"),
+        lambda c: c.update(posts="not a list"),
+        lambda c: c.update(media={"not": "a list"}),
+        lambda c: c["posts"].clear(),
+    ],
+)
+def test_title_context_must_bind_the_saved_primary(mutate):
+    ctx = context()
+    mutate(ctx)
+    with pytest.raises(PilotError, match="title_context_conflict"):
+        descriptive_title("101", "Synthetic primary text", ctx)
+    with pytest.raises(PilotError, match="title_context_conflict"):
+        descriptive_title("101", "Synthetic primary text", "not a dict")
+
+
+def test_malformed_optional_fields_fall_through_safely():
+    ctx = context(URL_ONLY, entities={"urls": "bad"}, article="bad", note_post=[1])
+    ctx["media"] = [photo(), "bad", {"post_id": "101", "logical_type": ["x"], "raw": "bad"}]
+    ctx["posts"][0]["author"] = "bad"
+    assert descriptive_title("101", URL_ONLY, ctx) == (f"1 photo · {WHEN}", True)
+
+
+def test_create_uses_derived_title_and_records_it_before_post(tmp_path):
+    server = SkillServer()
+    adapter = adapter_for(tmp_path, server)
+    ctx = context(URL_ONLY, article={"title": "Synthetic article title"})
+    receipt = adapter.ensure_raindrop(
+        "101",
+        "https://x.com/i/status/101",
+        "https://archive.invalid",
+        post_text=URL_ONLY,
+        post_context=ctx,
+    )
+    assert receipt["disposition"] == "created"
+    (post,) = server.posts
+    assert post[1]["title"] == "Synthetic article title"
+    assert post[1]["note"] == URL_ONLY and post[1]["tags"] == ["to-read"]
+    intent = adapter.store.read("raindrop-101.intent.private.json")
+    assert intent["title"] == "Synthetic article title"
+    assert intent["title_needs_review"] is False
+    assert "Archived X post" not in json.dumps(server.calls)
+
+
+def test_identity_fallback_title_is_flagged_for_review(tmp_path):
+    server = SkillServer()
+    adapter = adapter_for(tmp_path, server)
+    adapter.ensure_raindrop(
+        "101",
+        "https://x.com/i/status/101",
+        "https://archive.invalid",
+        post_text=URL_ONLY,
+        post_context=context(URL_ONLY, media=[photo()]),
+    )
+    assert server.posts[0][1]["title"] == f"@synthetic_user · 1 photo · {WHEN}"
+    assert adapter.store.read("raindrop-101.intent.private.json")["title_needs_review"] is True
+
+
+def test_manual_title_overrides_derived_title(tmp_path):
+    server = SkillServer()
+    adapter = adapter_for(tmp_path, server)
+    adapter.ensure_raindrop(
+        "101",
+        "https://x.com/i/status/101",
+        "https://archive.invalid",
+        post_context=context(),
+        title="Owner manual title",
+    )
+    assert server.posts[0][1]["title"] == "Owner manual title"
+    intent = adapter.store.read("raindrop-101.intent.private.json")
+    assert intent["title"] == "Owner manual title" and intent["title_needs_review"] is False
+
+
+@pytest.mark.parametrize(
+    "kwargs,reason",
+    [
+        ({"post_text": URL_ONLY}, "descriptive_title_required"),
+        ({"post_context": context("Other text")}, "title_context_conflict"),
+        ({"title": "https://example.invalid/x"}, "invalid_create_metadata"),
+        ({"title": "see example.com"}, "invalid_create_metadata"),
+        ({"title": "Archived X post"}, "invalid_create_metadata"),
+        ({"title": "archived x post"}, "invalid_create_metadata"),
+        ({"title": " Padded title"}, "invalid_create_metadata"),
+        ({"title": "abc"}, "invalid_create_metadata"),
+        ({"title": "1234 5678"}, "invalid_create_metadata"),
+        ({"title": "Two\nlines"}, "invalid_create_metadata"),
+        ({"title": "x" * 201}, "invalid_create_metadata"),
+        ({"title": 123}, "invalid_create_metadata"),
+        ({"title": ""}, "invalid_create_metadata"),
+        ({"title": "Docs at t.co/x"}, "invalid_create_metadata"),
+        ({"title": "Write someone@example.invalid"}, "invalid_create_metadata"),
+        ({"title": "Admin 192.0.2.1 panel"}, "invalid_create_metadata"),
+        ({"title": "Bidi ‮override"}, "invalid_create_metadata"),
+        ({"title": "新機能の紹介https://localhost/x"}, "invalid_create_metadata"),
+        ({"title": "新機能の紹介https://"}, "invalid_create_metadata"),
+        ({"title": "note_https://localhost/x"}, "invalid_create_metadata"),
+        ({"title": "note_ftp://localhost/x"}, "invalid_create_metadata"),
+        ({"title": "新機能の紹介mailto:user@localhost"}, "invalid_create_metadata"),
+        ({"title": "note_javascript:void(0)"}, "invalid_create_metadata"),
+        ({"title": "2026https://localhost/x"}, "invalid_create_metadata"),
+    ],
+)
+def test_invalid_titles_block_before_intent_or_post(tmp_path, kwargs, reason):
+    server = SkillServer()
+    adapter = adapter_for(tmp_path, server)
+    with pytest.raises(PilotError, match=reason):
+        adapter.ensure_raindrop(
+            "101", "https://x.com/i/status/101", "https://archive.invalid", **kwargs
+        )
+    assert not server.posts
+    assert adapter.store.read("raindrop-101.intent.private.json") is None
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Node.js tips for synthetic apps",
+        "Curated " + "x" * 192,
+        "新機能の紹介",
+        "Metadata:v2 and Profile:notes overview",
+        "HTTPS: modern TLS and HTTP/2 notes",
+        "Big data: Hotel:room and meta-data:v2",
+    ],
+)
+def test_curated_titles_up_to_200_are_preserved_exactly(tmp_path, title):
+    server = SkillServer()
+    adapter = adapter_for(tmp_path, server)
+    adapter.ensure_raindrop(
+        "101", "https://x.com/i/status/101", "https://archive.invalid", title=title
+    )
+    assert server.posts[0][1]["title"] == title and len(title) <= 200
+
+
+def test_recovery_reuses_recorded_title_and_rejects_conflicting_title(tmp_path):
+    server = SkillServer()
+    adapter = adapter_for(tmp_path, server)
+    original = adapter._call
+
+    def fail_first_post(*args, **kwargs):
+        if args == ("add-json",) and not getattr(fail_first_post, "done", False):
+            fail_first_post.done = True
+            raise PilotError("uncertain transport")
+        return original(*args, **kwargs)
+
+    adapter._call = fail_first_post
+    ctx = context(article={"title": "Synthetic article title"})
+    with pytest.raises(PilotError):
+        adapter.ensure_raindrop(
+            "101", "https://x.com/i/status/101", "https://archive.invalid", post_context=ctx
+        )
+    with pytest.raises(PilotError, match="intent_conflict"):
+        adapter.ensure_raindrop(
+            "101", "https://x.com/i/status/101", "https://archive.invalid", title="Other title"
+        )
+    # Without context the text alone would yield another title; the intent wins.
+    adapter.ensure_raindrop("101", "https://x.com/i/status/101", "https://archive.invalid")
+    # The first POST failed before reaching the synthetic server.
+    assert [p[1]["title"] for p in server.posts] == ["Synthetic article title"]
+    assert adapter.store.read("raindrop-101.intent.private.json")["attempts"] == 2
+
+
+def test_legacy_untitled_intent_recovery_records_descriptive_title(tmp_path):
+    server = SkillServer()
+    adapter = adapter_for(tmp_path, server)
+    adapter.store.write(
+        "raindrop-101.intent.private.json",
+        {
+            "schema_version": 1,
+            "source_post_id": "101",
+            "source_post_url": "https://x.com/i/status/101",
+            "archive_ref": "https://archive.invalid",
+            "note": "Synthetic primary text",
+            "attempts": 1,
+            "created_at": "2026-11-16T00:00:00+00:00",
+        },
+    )
+    adapter.ensure_raindrop("101", "https://x.com/i/status/101", "https://archive.invalid")
+    assert server.posts[0][1]["title"] == "Synthetic primary text"
+    intent = adapter.store.read("raindrop-101.intent.private.json")
+    assert intent["title"] == "Synthetic primary text" and intent["attempts"] == 2
+
+
+@pytest.mark.parametrize("provider_title,accepted", [("Archived X post", True), ("Other", False)])
+def test_legacy_pending_readback_expects_title_actually_sent(tmp_path, provider_title, accepted):
+    server = SkillServer()
+    adapter = adapter_for(tmp_path, server)
+    server.bad_get = {"result": True, "item": item(rid=1000)}
+    with pytest.raises(PilotError, match="create_metadata_readback_mismatch"):
+        with adapter.repair_session(["101"]):
+            ensure_in_run(adapter)
+    server.bad_get = None
+    # Rewrite as a pre-title intent bound by its saved create result.
+    intent = adapter.store.read("raindrop-101.intent.private.json")
+    for key in ("title", "title_needs_review"):
+        intent.pop(key)
+    adapter.store.write("raindrop-101.intent.private.json", intent)
+    created = adapter.store.read("raindrop-101.create-result.private.json")
+    created["intent_sha256"] = digest(encode(intent))
+    adapter.store.write("raindrop-101.create-result.private.json", created)
+    server.active[0]["title"] = provider_title
+    with adapter.repair_session(["101"]):
+        if accepted:
+            assert ensure_in_run(adapter)["disposition"] == "adopted"
+        else:
+            with pytest.raises(PilotError, match="create_metadata_readback_mismatch"):
+                ensure_in_run(adapter)
+    assert len(server.posts) == 1
+
+
+def test_adopted_items_and_owner_title_edits_are_never_retitled(tmp_path):
+    server = SkillServer([item()])
+    adapter = adapter_for(tmp_path, server)
+    adapter.ensure_raindrop(
+        "101", "https://x.com/i/status/101", "https://archive.invalid", post_context=context()
+    )
+    assert server.active[0]["title"] == "Existing title"
+    assert not server.posts and [c[0][0] for c in server.calls] == ["list-all", "get"]
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("新機能の紹介https://t.co/synthetic", "新機能の紹介"),
+        ("note_https://t.co/synthetic", "note_"),
+        ("新機能の紹介https://localhost/x", "新機能の紹介"),
+    ],
+)
+def test_glued_schemes_strip_cleanly_in_ensure_raindrop(tmp_path, text, expected):
+    server = SkillServer()
+    adapter = adapter_for(tmp_path, server)
+    adapter.ensure_raindrop(
+        "101",
+        "https://x.com/i/status/101",
+        "https://archive.invalid",
+        post_text=text,
+        post_context=context(text),
+    )
+    assert server.posts[0][1]["title"] == expected
+    assert server.posts[0][1]["note"] == text[:250]
+    assert adapter.store.read("raindrop-101.intent.private.json")["title_needs_review"] is False
+
+
+@pytest.mark.parametrize(
+    "text,ctx_kwargs,expected,needs_review",
+    [
+        (
+            "2026-01-01 " * 12 + "summary",
+            {"entities": {"urls": [{"title": "Synthetic linked page"}]}},
+            "Synthetic linked page",
+            False,
+        ),
+        (
+            "2026-01-01 " * 12 + "summary",
+            {},
+            f"@synthetic_user · {WHEN}",
+            True,
+        ),
+        (
+            "2026-01-01 " * 12 + "summary\nSecond line headline",
+            {},
+            "Second line headline",
+            False,
+        ),
+        (
+            "Thread " + "~" * 120 + " actual topic",
+            {"entities": {"urls": [{"title": "Synthetic linked page"}]}},
+            "Synthetic linked page",
+            False,
+        ),
+        (
+            "Synthetic " + "a" * 102 + "foo.com12345",
+            {"media": [photo("Synthetic fallback alt")]},
+            "Synthetic fallback alt",
+            False,
+        ),
+    ],
+)
+def test_truncated_unusable_headline_falls_through_instead_of_failing_validation(
+    tmp_path, text, ctx_kwargs, expected, needs_review
+):
+    server = SkillServer()
+    adapter = adapter_for(tmp_path, server)
+    adapter.ensure_raindrop(
+        "101",
+        "https://x.com/i/status/101",
+        "https://archive.invalid",
+        post_text=text,
+        post_context=context(text, **ctx_kwargs),
+    )
+    assert server.posts[0][1]["title"] == expected
+    intent = adapter.store.read("raindrop-101.intent.private.json")
+    assert intent["title_needs_review"] is needs_review
+
+
+def test_truncated_headline_with_early_letters_is_preserved(tmp_path):
+    text = "2026-01-01 " * 4 + "Synthetic release notes " + "2026-01-01 " * 8
+    title, review = descriptive_title("101", text, context(text))
+    assert not review and len(title) <= 120 and title.endswith("…")
+    assert "Synthetic release notes" in title
+    server = SkillServer()
+    adapter = adapter_for(tmp_path, server)
+    adapter.ensure_raindrop(
+        "101",
+        "https://x.com/i/status/101",
+        "https://archive.invalid",
+        post_text=text,
+        post_context=context(text),
+    )
+    assert server.posts[0][1]["title"] == title
+
+
+@pytest.mark.parametrize(
+    "author,raw,media",
+    [
+        (None, {}, [photo(), photo(kind="video")]),
+        (
+            {"username": "not a handle!"},
+            {"created_at": "2026-01-02T03:04:05"},
+            [photo(), photo(kind="video"), photo(kind="animated_gif")],
+        ),
+    ],
+)
+def test_bare_media_only_fallback_blocks_without_author_or_utc_timestamp(
+    tmp_path, author, raw, media
+):
+    post = {"id": "101", "text": URL_ONLY, "raw": raw}
+    if author is not None:
+        post["author"] = author
+    ctx = {"post_id": "101", "posts": [post], "media": media}
+    with pytest.raises(PilotError, match="descriptive_title_required"):
+        descriptive_title("101", URL_ONLY, ctx)
+    server = SkillServer()
+    adapter = adapter_for(tmp_path, server)
+    with pytest.raises(PilotError, match="descriptive_title_required"):
+        adapter.ensure_raindrop(
+            "101",
+            "https://x.com/i/status/101",
+            "https://archive.invalid",
+            post_text=URL_ONLY,
+            post_context=ctx,
+        )
+    assert not server.posts
+    assert adapter.store.read("raindrop-101.intent.private.json") is None
+
+
+@pytest.mark.parametrize(
+    "author,raw,expected",
+    [
+        (
+            {"username": "synthetic_user"},
+            {"created_at": "2026-01-02T03:04:05"},
+            "@synthetic_user · 1 photo · 1 video",
+        ),
+        (
+            {"username": "not a handle!"},
+            {"created_at": "2026-01-02T03:04:05.000Z"},
+            f"1 photo · 1 video · {WHEN}",
+        ),
+    ],
+)
+def test_bare_media_fallback_allows_author_or_utc_timestamp(tmp_path, author, raw, expected):
+    ctx = {
+        "post_id": "101",
+        "posts": [{"id": "101", "text": URL_ONLY, "author": author, "raw": raw}],
+        "media": [photo(), photo(kind="video")],
+    }
+    assert descriptive_title("101", URL_ONLY, ctx) == (expected, True)
+    server = SkillServer()
+    adapter = adapter_for(tmp_path, server)
+    adapter.ensure_raindrop(
+        "101",
+        "https://x.com/i/status/101",
+        "https://archive.invalid",
+        post_text=URL_ONLY,
+        post_context=ctx,
+    )
+    assert server.posts[0][1]["title"] == expected
+    assert adapter.store.read("raindrop-101.intent.private.json")["title_needs_review"] is True

@@ -1369,6 +1369,11 @@ def test_scheduled_service_discovers_later_save(migration, tmp_path, monkeypatch
     )
     assert len(read_catalog(source.catalog)) == 3 + len(expected_removed)
     assert len(source.provider.posts) == len(expected_removed)
+    # The created title is derived from the exact saved primary's text, not boilerplate.
+    titles = [payload["title"] for _, payload in source.provider.posts]
+    assert titles == ["invented caption"] * len(expected_removed)
+    intent = source.adapter.store.read("raindrop-110.intent.private.json")
+    assert (intent["title"], intent["title_needs_review"]) == ("invented caption", False)
     calls = len(source.calls), len(server.calls), len(source.provider.calls)
     now[0] += 300
     assert cli.main() == 0

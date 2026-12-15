@@ -9,7 +9,10 @@ import os
 import re
 import subprocess
 import time
+from collections import Counter
 from contextlib import contextmanager, nullcontext
+from datetime import UTC, datetime
+from html import unescape
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -47,6 +50,143 @@ def blocked(reason, *, retryable=False, context=None, raindrop_id=None):
         },
         code="blocked_raindrop_retryable" if retryable else "blocked_raindrop_conflict",
     )
+
+
+_LEGACY_TITLE = "Archived X post"
+_SCHEME = (
+    r"(?:https?|ftp)://"
+    r"|(?<![a-z0-9+.-])(?:[a-z][a-z0-9+.-]*://|(?:mailto|javascript|data|file|tel|sms):(?=\S))"
+)
+_LINKISH = r"www\.|[\w.+-]+@(?:[\w-]+\.)+[a-z]{2,}\b|\d{1,3}(?:\.\d{1,3}){3}\b"
+# Derived titles: over-strip anything domain-like (e.g. "t.co", "Example.COM").
+_URL = re.compile(rf"(?:{_SCHEME}|\b(?:{_LINKISH}|(?:[\w-]+\.)+[a-z]{{2,}}\b))\S*", re.I)
+# Every title: no raw link, but curated names such as "Node.js" stay valid.
+_RAW_URL = re.compile(
+    rf"(?:{_SCHEME}|\b(?:{_LINKISH}|(?:[\w-]+\.)+[a-z]{{2,}}/"
+    r"|(?:[\w-]+\.)+(?:com|org|net|io|co|dev|app|ai|gov|edu|me|ly|gl|gg|tv|xyz|info|biz"
+    r"|us|uk|de|fr|jp|ca|au|in|ru|cn|eu|link|site|online|news|blog|invalid|example|test)\b))\S*",
+    re.I,
+)
+# Leads that carry no topic; compared after punctuation/emoji removal.
+_FILLER = frozenset(
+    "archived x post|thread|a thread|check this out|read this|this|this is it"
+    "|watch this|wow|look|breaking|untitled".split("|")
+)
+
+
+def _usable_headline(line):
+    return (
+        len(line) >= 4
+        and any(c.isalpha() for c in line)
+        and " ".join(re.sub(r"[^\w\s]", " ", line).casefold().split()) not in _FILLER
+        and not _RAW_URL.search(line)
+    )
+
+
+def _headline(value):
+    """Extract a readable lead without following links or inventing a summary."""
+    if not isinstance(value, str):
+        return None
+    text = _URL.sub(" ", unescape(value))
+    text = re.sub(r"(?im)^\s*(?:RT\s+)?(?:@\w+[:,]?\s*)+", "", text)
+    for part in re.split(r"[\r\n]+|(?<=[.!?。！？])\s+", text):
+        line = " ".join("".join(c if c.isprintable() else " " for c in part).split())
+        line = line.strip(" -—–|:·")
+        if not _usable_headline(line):
+            continue
+        if len(line) > 120:
+            cut = line.rfind(" ", 60, 120)
+            line = line[: cut if cut > 0 else 119].rstrip() + "…"
+            if not _usable_headline(line):
+                continue
+        return line
+    return None
+
+
+def descriptive_title(pid, post_text, post_context=None):
+    """Return (title, needs_review) from the saved primary, never its references.
+
+    Order: article title, primary text headline, linked-page title from the
+    primary's own URL entities, own media alt text. Without topic evidence a
+    neutral identity title (author/media/time) is returned with needs_review.
+    """
+    primary, media = {}, []
+    if post_context is not None:
+        posts = post_context.get("posts") if isinstance(post_context, dict) else None
+        assets = post_context.get("media", []) if isinstance(post_context, dict) else None
+        if not isinstance(posts, list) or not isinstance(assets, list):
+            raise blocked("title_context_conflict")
+        matches = [p for p in posts if isinstance(p, dict) and p.get("id") == pid]
+        if (
+            post_context.get("post_id", pid) != pid
+            or post_context.get("source_post_id", pid) != pid
+            or len(matches) != 1
+            or matches[0].get("text") != post_text
+        ):
+            raise blocked("title_context_conflict")
+        primary = matches[0]
+        # Media of quoted/referenced posts never describes the saved primary.
+        media = [a for a in assets if isinstance(a, dict) and a.get("post_id") == pid]
+
+    raw = primary.get("raw")
+    raw = raw if isinstance(raw, dict) else {}
+    article = raw.get("article")
+    title = _headline(article.get("title")) if isinstance(article, dict) else None
+    title = title or _headline(raw.get("article_title")) or _headline(post_text)
+    if title:
+        return title, False
+    for key in ("note_tweet", "note_post", None):
+        source = raw.get(key) if key else raw
+        urls = source.get("entities") if isinstance(source, dict) else None
+        urls = urls.get("urls") if isinstance(urls, dict) else None
+        if isinstance(urls, list):
+            for entity in urls:
+                if isinstance(entity, dict) and (title := _headline(entity.get("title"))):
+                    return title, False
+    for asset in media:
+        asset_raw = asset.get("raw")
+        if isinstance(asset_raw, dict) and (title := _headline(asset_raw.get("alt_text"))):
+            return title, False
+
+    # No topic evidence: identify the actual share and queue it for human enrichment.
+    parts = []
+    author = primary.get("author")
+    username = author.get("username") if isinstance(author, dict) else None
+    if isinstance(username, str) and re.fullmatch(r"[a-zA-Z0-9_]{1,15}", username):
+        parts.append("@" + username)
+    kinds = {"photo": "photo", "video": "video", "animated_gif": "GIF"}
+    counts = Counter(
+        a["logical_type"]
+        for a in media
+        if isinstance(a.get("logical_type"), str) and a["logical_type"] in kinds
+    )
+    media_parts = [
+        f"{count} {kinds[kind]}" + ("s" if count != 1 else "") for kind, count in counts.items()
+    ]
+    if media_parts:
+        parts.append(" · ".join(media_parts))
+    try:
+        created = datetime.fromisoformat(raw.get("created_at", ""))
+    except (TypeError, ValueError):
+        created = None
+    if created and created.tzinfo:
+        parts.append(created.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"))
+    if len(parts) < 2:
+        raise blocked("descriptive_title_required")
+    return " · ".join(parts), True
+
+
+def _validate_title(title):
+    if (
+        not isinstance(title, str)
+        or not 4 <= len(title) <= 200
+        or not title.isprintable()
+        or title != title.strip()
+        or _RAW_URL.search(title)
+        or not any(c.isalpha() for c in title)
+        or title.casefold() == _LEGACY_TITLE.casefold()
+    ):
+        raise blocked("invalid_create_metadata")
 
 
 def item_identity(item):
@@ -399,14 +539,27 @@ class RaindropAdapter:
                 raise blocked("note_update_readback_mismatch")
             return proof
 
-    def ensure_raindrop(self, pid, source_url, archive_ref, *, category=None, post_text=None):
+    def ensure_raindrop(
+        self,
+        pid,
+        source_url,
+        archive_ref,
+        *,
+        category=None,
+        post_text=None,
+        post_context=None,
+        title=None,
+    ):
         """Create at most once plus one reconciled recovery attempt, under one lock."""
-        if self._repair_run is not None:
-            return self._repair_run.ensure_raindrop(
-                pid, source_url, archive_ref, category=category, post_text=post_text
-            )
-        return self._ensure_raindrop(
-            pid, source_url, archive_ref, category=category, post_text=post_text
+        ensure = self._repair_run.ensure_raindrop if self._repair_run else self._ensure_raindrop
+        return ensure(
+            pid,
+            source_url,
+            archive_ref,
+            category=category,
+            post_text=post_text,
+            post_context=post_context,
+            title=title,
         )
 
     def _ensure_raindrop(
@@ -417,18 +570,13 @@ class RaindropAdapter:
         *,
         category=None,
         post_text=None,
+        post_context=None,
         run=None,
-        title="Archived X post",
+        title=None,
         collection_id=-1,
     ):
         exact_id(pid)
-        if (
-            not isinstance(title, str)
-            or not title.strip()
-            or len(title) > 200
-            or type(collection_id) is not int
-            or not (collection_id == -1 or collection_id > 0)
-        ):
+        if type(collection_id) is not int or not (collection_id == -1 or collection_id > 0):
             raise blocked("invalid_create_metadata")
         from .source import source_url as canonical_url
 
@@ -506,6 +654,12 @@ class RaindropAdapter:
                             "intent_sha256"
                         ) != digest(encode(intent)):
                             raise blocked("create_result_conflict")
+                        # Pre-title intents used the old default or an explicit import title.
+                        # Never infer what we sent from the provider's current title.
+                        if "title" in intent:
+                            title = _intent_title(intent, title)
+                        elif title is None:
+                            title = _LEGACY_TITLE
                         verify_created_metadata = True
             else:
                 if not isinstance(post_text, str) or not post_text.strip():
@@ -535,6 +689,14 @@ class RaindropAdapter:
                         "attempts": 0,
                         "created_at": now(),
                     }
+                if "title" in intent:
+                    title = _intent_title(intent, title)
+                else:
+                    needs_review = False
+                    if title is None:
+                        title, needs_review = descriptive_title(pid, post_text, post_context)
+                    _validate_title(title)
+                    intent.update(title=title, title_needs_review=needs_review)
                 intent = {
                     **intent,
                     "attempts": intent["attempts"] + 1,
@@ -611,6 +773,14 @@ class RaindropAdapter:
 def _same_note(actual, expected):
     """Provider edge trimming is harmless; internal whitespace is content."""
     return isinstance(actual, str) and actual.strip() == expected.strip()
+
+
+def _intent_title(intent, supplied):
+    title = intent["title"]
+    _validate_title(title)
+    if supplied is not None and supplied != title:
+        raise blocked("intent_conflict")
+    return title
 
 
 def _validate_create_intent(intent, pid, source_url, archive_ref, note):
@@ -701,7 +871,8 @@ class _InventoryRun:
         *,
         category=None,
         post_text=None,
-        title="Archived X post",
+        post_context=None,
+        title=None,
         collection_id=-1,
     ):
         try:
@@ -717,6 +888,7 @@ class _InventoryRun:
                 archive_ref,
                 category=category,
                 post_text=post_text,
+                post_context=post_context,
                 run=self,
                 title=title,
                 collection_id=collection_id,

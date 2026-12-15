@@ -812,6 +812,7 @@ class Worker:
                             "payload": row["payload"],
                         },
                         post_text=primary_post_text(payload["posts"], pid),
+                        post_context=payload,
                     )
                     with self.catalog.locked():
                         link_raindrop(self.catalog, read_catalog(self.catalog), raindrop_receipt)
